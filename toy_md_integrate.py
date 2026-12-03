@@ -29,6 +29,11 @@ def put_in_box(box, resnr, coords):
                     coords[k][m] += box[m]
     
 def integrate(box, coords, velocities, forces, masses, time_step, lambda_T):
+    # Leap-frog: the velocities are at half steps, v(t - dt/2) on input
+    # and v(t + dt/2) on output. The kinetic energy returned is that at
+    # time t, the time of the forces and the potential energy, using
+    # v(t) = (v(t - dt/2) + v(t + dt/2))/2. That makes Epot + Ekin a
+    # conserved quantity, up to the integration error.
     N    = len(coords)
     ekin = 0
     for i in range(N):
@@ -36,8 +41,8 @@ def integrate(box, coords, velocities, forces, masses, time_step, lambda_T):
         for m in range(3):
             vnew              = lambda_T*(velocities[i][m] + forces[i][m]*time_step/masses[i])
             coords[i][m]     += vnew*time_step
+            vel2             += (0.5*(velocities[i][m] + vnew))**2
             velocities[i][m]  = vnew
-            vel2             += vnew**2
         ekin += 0.5*masses[i] * vel2
     
     return [ ekin, coords, velocities ]

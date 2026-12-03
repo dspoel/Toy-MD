@@ -17,6 +17,15 @@ This will give you the command line help for the script.
 
 And similar in the other directories.
 
+The nonbonded interactions use a cut-off of 0.9 times half the smallest
+box edge. By default the potentials are shifted such that both energy and
+force go to zero at the cut-off, which conserves energy. The line
+
+cutoff-scheme plain
+
+in params.txt truncates the potentials instead, which makes the energy
+jump when a pair crosses the cut-off.
+
 Then open the resulting traj.pdb with a viewer of your choosing, but you can
 use the simple PyMoL script for the purpose.
 

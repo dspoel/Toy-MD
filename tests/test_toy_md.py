@@ -22,7 +22,7 @@ sys.path.insert(0, ROOT)
 from toy_md_files import read_pdb, write_pdb_frame
 from toy_md_force_field import read_force_field
 from toy_md_forces import (distance_pbc, bonded_forces, nonbonded_forces,
-                           calculate_forces)
+                           calculate_forces, CUTOFF_SCHEMES)
 from toy_md_integrate import integrate, put_in_box, compute_lambda_T
 from toy_md_params import read_parameters
 from toy_md_util import make_angles, make_exclusions, get_temperature
@@ -60,9 +60,9 @@ def load_example(name, nmol):
     return system
 
 
-def total_energy_and_forces(s, coords=None):
+def total_energy_and_forces(s, coords=None, scheme="shifted-force"):
     return calculate_forces(s["box"], coords or s["coords"], s["elem"],
-                            s["conect"], s["exclude"], s["ff"])
+                            s["conect"], s["exclude"], s["ff"], scheme)
 
 
 def numerical_forces(energy, coords, h=1e-6):
@@ -103,11 +103,13 @@ class TestGeometry(unittest.TestCase):
 class TestPairPotentials(unittest.TestCase):
     box = [5.0, 5.0, 5.0]
 
-    def pair(self, r, sigma, epsilon, charge):
+    rc = 0.9 * 0.5 * box[0]
+
+    def pair(self, r, sigma, epsilon, charge, scheme="plain"):
         coords = [[r, 0.0, 0.0], [0.0, 0.0, 0.0]]
         return nonbonded_forces(self.box, coords, ["A", "A"], [[], []],
                                 zero_forces(2), {"A": sigma},
-                                {"A": epsilon}, {"A": charge})
+                                {"A": epsilon}, {"A": charge}, scheme)
 
     def test_coulomb(self):
         r = 0.35
@@ -121,7 +123,7 @@ class TestPairPotentials(unittest.TestCase):
         energy, force = nonbonded_forces(
             self.box, coords, ["A", "B"], [[], []], zero_forces(2),
             {"A": 0.3, "B": 0.3}, {"A": 0.0, "B": 0.0},
-            {"A": 1.0, "B": -1.0})
+            {"A": 1.0, "B": -1.0}, "plain")
         self.assertLess(energy, 0)
         self.assertLess(force[0][0], 0)
 
@@ -149,7 +151,7 @@ class TestPairPotentials(unittest.TestCase):
         energy, _ = nonbonded_forces(
             self.box, coords, ["A", "B"], [[], []], zero_forces(2),
             {"A": 0.3, "B": 0.4}, {"A": 0.5, "B": 0.8},
-            {"A": 0.0, "B": 0.0})
+            {"A": 0.0, "B": 0.0}, "plain")
         sr6 = (0.35 / r)**6
         self.assertAlmostEqual(energy,
                                4 * math.sqrt(0.4) * (sr6**2 - sr6))
@@ -164,9 +166,54 @@ class TestPairPotentials(unittest.TestCase):
 
     def test_cutoff(self):
         # The cut-off is 0.9 times half the smallest box edge
-        rc = 0.9 * 0.5 * self.box[0]
-        self.assertEqual(self.pair(rc + 0.01, 0.3, 0.5, 1.0)[0], 0)
-        self.assertNotEqual(self.pair(rc - 0.01, 0.3, 0.5, 1.0)[0], 0)
+        for scheme in CUTOFF_SCHEMES:
+            with self.subTest(scheme=scheme):
+                self.assertEqual(
+                    self.pair(self.rc + 0.01, 0.3, 0.5, 1.0, scheme)[0], 0)
+                self.assertNotEqual(
+                    self.pair(self.rc - 0.01, 0.3, 0.5, 1.0, scheme)[0], 0)
+
+    def test_plain_cutoff_jumps(self):
+        energy, force = self.pair(self.rc - 1e-9, 0.3, 0.5, 1.0)
+        self.assertAlmostEqual(energy, FACEL / self.rc, places=4)
+        self.assertAlmostEqual(force[0][0], FACEL / self.rc**2, places=4)
+
+    def test_shifted_force_vanishes_at_cutoff(self):
+        for charge, epsilon in [(1.0, 0.0), (0.0, 0.5), (0.5, 0.8)]:
+            with self.subTest(charge=charge, epsilon=epsilon):
+                energy, force = self.pair(self.rc - 1e-7, 0.3, epsilon,
+                                          charge, "shifted-force")
+                self.assertAlmostEqual(energy, 0.0, places=9)
+                self.assertAlmostEqual(force[0][0], 0.0, places=5)
+
+    def test_shifted_force_formula(self):
+        # V_sf(r) = V(r) - V(rc) + (r - rc) F(rc), F_sf(r) = F(r) - F(rc)
+        sigma, epsilon, q = 0.3, 0.5, 0.7
+        rc = self.rc
+
+        def lj(r):
+            sr6 = (sigma / r)**6
+            return (4 * epsilon * (sr6**2 - sr6),
+                    24 * epsilon * (2 * sr6**2 - sr6) / r)
+
+        def coul(r):
+            return (FACEL * q * q / r, FACEL * q * q / r**2)
+
+        for r in [0.28, 0.35, 0.8, 1.5, 2.2]:
+            with self.subTest(r=r):
+                energy, force = self.pair(r, sigma, epsilon, q,
+                                          "shifted-force")
+                v = lj(r)[0] + coul(r)[0]
+                vc = lj(rc)[0] + coul(rc)[0]
+                f = lj(r)[1] + coul(r)[1]
+                fc = lj(rc)[1] + coul(rc)[1]
+                self.assertAlmostEqual(energy, v - vc + (r - rc) * fc,
+                                       places=8)
+                self.assertAlmostEqual(force[0][0], f - fc, places=8)
+
+    def test_unknown_scheme(self):
+        with self.assertRaises(ValueError):
+            self.pair(0.4, 0.3, 0.5, 1.0, "cut-and-pray")
 
     def test_harmonic_bond(self):
         b0, kb, r = 0.1, 4.0e5, 0.11
@@ -206,24 +253,28 @@ class TestForcesAreGradients(unittest.TestCase):
         elem = ["A", "B"] * 4
         exclude = [[] for _ in coords]
 
-        def run(c):
-            return nonbonded_forces(box, c, elem, exclude,
-                                    zero_forces(len(c)), sigma, epsilon,
-                                    charge)
-        _, force = run(coords)
-        self.assertForcesClose(force,
-                               numerical_forces(lambda c: run(c)[0], coords))
+        for scheme in CUTOFF_SCHEMES:
+            with self.subTest(scheme=scheme):
+                def run(c):
+                    return nonbonded_forces(box, c, elem, exclude,
+                                            zero_forces(len(c)), sigma,
+                                            epsilon, charge, scheme)
+                _, force = run(coords)
+                self.assertForcesClose(
+                    force, numerical_forces(lambda c: run(c)[0], coords))
 
     def test_examples(self):
         for name in EXAMPLES:
-            with self.subTest(example=name):
-                s = load_example(name, 4)
-                _, force = total_energy_and_forces(s)
-                self.assertForcesClose(
-                    force,
-                    numerical_forces(
-                        lambda c: total_energy_and_forces(s, c)[0],
-                        s["coords"], h=1e-6))
+            for scheme in CUTOFF_SCHEMES:
+                with self.subTest(example=name, scheme=scheme):
+                    s = load_example(name, 4)
+                    _, force = total_energy_and_forces(s, None, scheme)
+                    self.assertForcesClose(
+                        force,
+                        numerical_forces(
+                            lambda c: total_energy_and_forces(s, c,
+                                                              scheme)[0],
+                            s["coords"], h=1e-6))
 
     def test_newtons_third_law(self):
         for name in EXAMPLES:
@@ -268,8 +319,9 @@ class TestTopology(unittest.TestCase):
             with self.subTest(example=name):
                 p = read_parameters(os.path.join(ROOT, name, "params.txt"))
                 for key in ["number-of-steps", "time-step", "temperature",
-                            "output-frequency", "tau-T"]:
+                            "output-frequency", "tau-T", "cutoff-scheme"]:
                     self.assertIn(key, p)
+                self.assertIn(p["cutoff-scheme"], CUTOFF_SCHEMES)
 
 
 class TestIntegration(unittest.TestCase):
@@ -281,6 +333,14 @@ class TestIntegration(unittest.TestCase):
         self.assertAlmostEqual(ekin, 0.5 * 2.0 * 14.0)
         for got, ref in zip(coords[0], [0.1, 0.2, 0.3]):
             self.assertAlmostEqual(got, ref)
+
+    def test_kinetic_energy_at_full_step(self):
+        # Ekin is from the average of the two half-step velocities
+        vel = [[1.0, 0.0, 0.0]]
+        ekin, _, vel = integrate([5, 5, 5], [[0.0, 0.0, 0.0]], vel,
+                                 [[2.0, 0.0, 0.0]], [1.0], 0.5, 1.0)
+        self.assertAlmostEqual(vel[0][0], 2.0)
+        self.assertAlmostEqual(ekin, 0.5 * 1.5**2)
 
     def test_harmonic_oscillator_energy(self):
         # Leap-frog keeps the energy of a harmonic oscillator bounded
@@ -297,7 +357,7 @@ class TestIntegration(unittest.TestCase):
             energies.append(0.5 * mass * vfull**2 + 0.5 * k * x_old**2)
         self.assertLess(max(energies) - min(energies), 0.01 * energies[0])
 
-    def run_nve(self, s, dt, nsteps):
+    def run_nve(self, s, dt, nsteps, scheme="shifted-force"):
         """Return the total energy at each step of an NVE run."""
         masses = [s["ff"]["mass"][e] for e in s["elem"]]
         coords = copy.deepcopy(s["coords"])
@@ -308,22 +368,16 @@ class TestIntegration(unittest.TestCase):
                 v[m] = random.gauss(0, math.sqrt(0.0083145 * 300 / mass))
         etot = []
         for _ in range(nsteps):
-            epot, force = total_energy_and_forces(s, coords)
-            v_old = copy.deepcopy(vel)
-            _, coords, vel = integrate(s["box"], coords, vel, force, masses,
-                                       dt, 1.0)
-            # Kinetic energy at the time of the forces
-            ekin = sum(0.5 * mass * sum((0.5 * (a + b))**2
-                                        for a, b in zip(vo, vn))
-                       for mass, vo, vn in zip(masses, v_old, vel))
+            epot, force = total_energy_and_forces(s, coords, scheme)
+            ekin, coords, vel = integrate(s["box"], coords, vel, force,
+                                          masses, dt, 1.0)
             etot.append(epot + ekin)
         return etot
 
     def test_energy_conservation_water(self):
-        # A large box keeps all pairs inside the cut-off, since the plain
-        # cut-off does not conserve energy when pairs cross it.
+        # Pairs cross the cut-off in this box; with the shifted-force
+        # cut-off energy and forces are continuous, so energy is conserved.
         s = load_example("water", 4)
-        s["box"] = [10.0, 10.0, 10.0]
         spread = {}
         for dt in [0.0002, 0.0001]:
             etot = self.run_nve(s, dt, int(round(0.1 / dt)))
@@ -335,6 +389,16 @@ class TestIntegration(unittest.TestCase):
         # Second-order integrator: halving dt divides the error by four
         ratio = spread[0.0002] / spread[0.0001]
         self.assertTrue(3.0 < ratio < 5.0, "error ratio %g" % ratio)
+
+    def test_plain_cutoff_not_conserving(self):
+        # The truncated potential makes the energy jump at the cut-off,
+        # unless the box is so large that no pair reaches it.
+        s = load_example("water", 4)
+        etot = self.run_nve(s, 0.0002, 500, "plain")
+        self.assertGreater(max(etot) - min(etot), 10.0)
+        s["box"] = [10.0, 10.0, 10.0]
+        etot = self.run_nve(s, 0.0002, 500, "plain")
+        self.assertLess(max(etot) - min(etot), 1.0)
 
     def test_berendsen_lambda(self):
         self.assertEqual(compute_lambda_T(0, 300, 0.001, 0.1), 1)
@@ -392,8 +456,9 @@ class TestProgram(unittest.TestCase):
                                 s["resnm"], s["resnr"], s["elem"], conect)
             params = os.path.join(tmp, "params.txt")
             with open(params, "w", encoding="utf-8") as f:
-                f.write("number-of-steps 5\ntime-step 0.0005\n"
-                        "temperature 300\ntau-T 0.01\noutput-frequency 1\n")
+                f.write("number-of-steps 20\ntime-step 0.0002\n"
+                        "temperature 300\ntau-T 0\noutput-frequency 1\n"
+                        "cutoff-scheme shifted-force\n")
             result = subprocess.run(
                 [sys.executable, os.path.join(ROOT, "toy_md.py"),
                  "-c", pdb, "-p", params,
@@ -404,11 +469,15 @@ class TestProgram(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
             steps = [l for l in result.stdout.splitlines()
                      if l.startswith("Step:")]
-            self.assertEqual(len(steps), 5)
+            self.assertEqual(len(steps), 20)
+            etot = []
             for line in steps:
                 # "Step: n Epot x Ekin x Etot x T x lambda x"
                 for word in line.split()[1::2]:
                     self.assertTrue(math.isfinite(float(word)), line)
+                etot.append(float(line.split()[7]))
+            # No thermostat (tau-T 0), so the total energy is conserved
+            self.assertLess(max(etot) - min(etot), 2.0, str(etot))
             self.assertTrue(os.path.exists(os.path.join(tmp, "final.pdb")))
 
 

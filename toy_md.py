@@ -47,6 +47,13 @@ if __name__ == '__main__':
     # Generate intramolecular exclusions
     exclude = make_exclusions(len(coords), conect)
         
+    # Cut-off scheme for the nonbonded interactions
+    cutoff_scheme = md_params.get("cutoff-scheme", "shifted-force")
+    if (not cutoff_scheme in CUTOFF_SCHEMES):
+        print("Unknown cutoff-scheme '%s', use one of %s" %
+              ( cutoff_scheme, ", ".join(CUTOFF_SCHEMES) ))
+        exit(1)
+
     # Make a velocities array
     velocities = []
     for i in range(len(coords)):
@@ -67,7 +74,8 @@ if __name__ == '__main__':
     # Now loop over MD steps
     for step in range(int(md_params["number-of-steps"])):
         # Compute the forces
-        [ epotential, forces ] = calculate_forces(box, coords, elem, conect, exclude, ff )
+        [ epotential, forces ] = calculate_forces(box, coords, elem, conect, exclude, ff,
+                                                  cutoff_scheme)
         
         # Step the coordinates
         [ ekinetic, coords, velocities ] = integrate(box, coords, velocities, forces,
