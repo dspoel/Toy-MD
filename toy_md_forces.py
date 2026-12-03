@@ -45,7 +45,7 @@ def nonbonded_forces(box, coords, elem, exclude, force, sigma, epsilon, charge):
     energy = 0
     N = len(coords)
     # Physical constant 1/4 pi epsilon_0 in the right MD units
-    facel = 138.1
+    facel = 138.935458
     cutoff_squared = (0.9*min(0.5*box[0], 0.5*min(box[1], box[2])))**2
 #    print("cutoff %.2f" % ( math.sqrt(cutoff_squared) ) )
     for i in range(N):
@@ -58,14 +58,15 @@ def nonbonded_forces(box, coords, elem, exclude, force, sigma, epsilon, charge):
                 if (dx2 < cutoff_squared):
                    # print("pair %d %d distance %.3f" % ( i, j, math.sqrt(dx2) ) )
                     Ecoul = charge[elem[i]]*charge[elem[j]]*facel*dx_1
-                    Fcoul = -Ecoul*dx_1
+                    # Force coefficient f with F_i = f*dx, dx = x_i - x_j
+                    Fcoul = Ecoul*dx_1**2
                     epsilon_ij = math.sqrt(epsilon[elem[i]]*epsilon[elem[j]])
                     if (epsilon_ij > 0):
                         sigma_ij   = 0.5*(sigma[elem[i]]+sigma[elem[j]])
                         sr         = sigma_ij*dx_1
                         sr6        = sr**6
                         Evdw       = 4*epsilon_ij*(sr6**2 - sr6)
-                        Fvdw       = 4*epsilon_ij*((sr6*sr)**2 - sr6*sr**2)
+                        Fvdw       = 24*epsilon_ij*(2*sr6**2 - sr6)*dx_1**2
                     else:
                         Evdw       = 0
                         Fvdw       = 0
