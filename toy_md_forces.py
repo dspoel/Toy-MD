@@ -41,43 +41,73 @@ def bonded_forces(box, coords, elem, conect, force, bond_length, force_const ):
             force[c[1]][m] -= temporary*dx[m]
     return [ energy, force ]
 
-def nonbonded_forces(box, coords, elem, exclude, force, sigma, epsilon, charge):
+# Cut-off schemes for the nonbonded interactions
+CUTOFF_SCHEMES = [ "shifted-force", "plain" ]
+
+def lennard_jones(r, sigma_ij, epsilon_ij):
+    """Return energy V(r) and scalar force -dV/dr of the 12-6 potential."""
+    sr6 = (sigma_ij/r)**6
+    return [ 4*epsilon_ij*(sr6**2 - sr6), 24*epsilon_ij*(2*sr6**2 - sr6)/r ]
+
+def coulomb(r, qq):
+    """Return energy V(r) and scalar force -dV/dr for qq = facel*q_i*q_j."""
+    return [ qq/r, qq/r**2 ]
+
+def nonbonded_forces(box, coords, elem, exclude, force, sigma, epsilon, charge,
+                     cutoff_scheme = "shifted-force"):
+    """Coulomb and Lennard-Jones interactions within a cut-off.
+
+    With cutoff_scheme "plain" the potentials are simply truncated, so the
+    energy jumps when a pair crosses the cut-off and is not conserved.
+    With "shifted-force" each pair potential V(r) is replaced by
+        V(r) - V(rc) + (r - rc)*F(rc),   F = -dV/dr,
+    so that both the energy and the force go to zero at the cut-off rc.
+    """
+    if (not cutoff_scheme in CUTOFF_SCHEMES):
+        raise ValueError("Unknown cutoff-scheme '%s', use one of %s" %
+                         ( cutoff_scheme, ", ".join(CUTOFF_SCHEMES) ))
+    shift  = (cutoff_scheme == "shifted-force")
     energy = 0
     N = len(coords)
     # Physical constant 1/4 pi epsilon_0 in the right MD units
     facel = 138.935458
-    cutoff_squared = (0.9*min(0.5*box[0], 0.5*min(box[1], box[2])))**2
-#    print("cutoff %.2f" % ( math.sqrt(cutoff_squared) ) )
+    rc    = 0.9*min(0.5*box[0], 0.5*min(box[1], box[2]))
+    cutoff_squared = rc**2
+#    print("cutoff %.2f" % ( rc ) )
     for i in range(N):
         i1 = i+1
         for j in range(i1, N):
             if (not j in exclude[i]):
                 dx   = distance_pbc(box, coords[i], coords[j])
                 dx2  = inner_product(dx)
-                dx_1 = 1.0/math.sqrt(dx2)
                 if (dx2 < cutoff_squared):
-                   # print("pair %d %d distance %.3f" % ( i, j, math.sqrt(dx2) ) )
-                    Ecoul = charge[elem[i]]*charge[elem[j]]*facel*dx_1
-                    # Force coefficient f with F_i = f*dx, dx = x_i - x_j
-                    Fcoul = Ecoul*dx_1**2
+                    r  = math.sqrt(dx2)
+                    qq = facel*charge[elem[i]]*charge[elem[j]]
+                    [ V, F ] = coulomb(r, qq)
+                    if (shift):
+                        [ Vc, Fc ] = coulomb(rc, qq)
+                        V += -Vc + (r - rc)*Fc
+                        F -= Fc
                     epsilon_ij = math.sqrt(epsilon[elem[i]]*epsilon[elem[j]])
                     if (epsilon_ij > 0):
-                        sigma_ij   = 0.5*(sigma[elem[i]]+sigma[elem[j]])
-                        sr         = sigma_ij*dx_1
-                        sr6        = sr**6
-                        Evdw       = 4*epsilon_ij*(sr6**2 - sr6)
-                        Fvdw       = 24*epsilon_ij*(2*sr6**2 - sr6)*dx_1**2
-                    else:
-                        Evdw       = 0
-                        Fvdw       = 0
-                    energy    += (Ecoul + Evdw)
+                        sigma_ij = 0.5*(sigma[elem[i]]+sigma[elem[j]])
+                        [ Vlj, Flj ] = lennard_jones(r, sigma_ij, epsilon_ij)
+                        if (shift):
+                            [ Vc, Fc ] = lennard_jones(rc, sigma_ij, epsilon_ij)
+                            Vlj += -Vc + (r - rc)*Fc
+                            Flj -= Fc
+                        V += Vlj
+                        F += Flj
+                    energy += V
+                    # Force on i is F*dx/r with dx = x_i - x_j
                     for m in range(3):
-                        dfm = (Fcoul+Fvdw)*dx[m]
+                        dfm = F*dx[m]/r
                         force[i][m] += dfm
-                        force[j][m] -= dfm  
+                        force[j][m] -= dfm
     return [ energy, force ]
 
-def calculate_forces(box, coords, elem, conect, exclude, ff):
+def calculate_forces(box, coords, elem, conect, exclude, ff,
+                     cutoff_scheme = "shifted-force"):
     N = len(coords)
     force = []
     for i in range(N):
@@ -85,6 +115,7 @@ def calculate_forces(box, coords, elem, conect, exclude, ff):
     [ Vbond, force ]    = bonded_forces(box, coords, elem, conect, force,
                                         ff["bond_length"], ff["bond_force_const"])
     [ Vnonbond, force ] = nonbonded_forces(box, coords, elem, exclude, force,
-                                           ff["sigma"], ff["epsilon"], ff["charge"])
+                                           ff["sigma"], ff["epsilon"], ff["charge"],
+                                           cutoff_scheme)
     
     return [ Vbond+Vnonbond, force ]
