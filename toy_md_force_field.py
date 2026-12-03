@@ -1,14 +1,15 @@
 #!/usr/bin/env python3
 
 def read_force_field(filename):
-    infile = open(filename, "r", encoding='utf-8')
+    with open(filename, "r", encoding='utf-8') as infile:
+        lines = infile.readlines()
     bond_length       = {}
     bond_force_const  = {}
     sigma             = {}
     epsilon           = {}
     mass              = {}
     charge            = {}
-    for line in infile:
+    for line in lines:
         # Skip comments starting with '#'
         comment = line.find('#')
         params = line[:comment].split()
