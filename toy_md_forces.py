@@ -45,7 +45,7 @@ def nonbonded_forces(box, coords, elem, exclude, force, sigma, epsilon, charge):
     energy = 0
     N = len(coords)
     # Physical constant 1/4 pi epsilon_0 in the right MD units
-    facel = 138.1
+    facel = 138.935458
     cutoff_squared = (0.9*min(0.5*box[0], 0.5*min(box[1], box[2])))**2
 #    print("cutoff %.2f" % ( math.sqrt(cutoff_squared) ) )
     for i in range(N):
