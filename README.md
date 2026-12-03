@@ -22,6 +22,13 @@ use the simple PyMoL script for the purpose.
 
 Enjoy Toy-MD!
 
+# Tests
+The tests check, among other things, that the forces are minus the
+gradient of the energy, that energy is conserved without thermostat and
+that the program runs. They need only Python and run on every push:
+
+% python -m unittest discover -s tests -v
+
 # MD related educational scripts
 There are a few small scripts for educational purposes here as well.
 

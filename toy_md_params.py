@@ -13,9 +13,10 @@ def check_parameters(md_params, filename):
         exit(0)
         
 def read_parameters(filename, check = True):
-    infile = open(filename, "r", encoding='utf-8')
+    with open(filename, "r", encoding='utf-8') as infile:
+        lines = infile.readlines()
     md_params = {}
-    for line in infile:
+    for line in lines:
         # Skip comments starting with '#'
         comment = line.find('#')
         params = line[:comment].split()
